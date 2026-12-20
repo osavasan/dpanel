@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -54,6 +55,7 @@ func main() {
 	mux.HandleFunc("/topn", requireAuth(topnHandler))
 	mux.HandleFunc("/dockerstats", requireAuth(dockerstatsHandler))
 	mux.HandleFunc("/docker/stop", requireAuth(stopContainerHandler))
+	mux.HandleFunc("/docker/rebuild", requireAuth(rebuildContainerHandler))
 	mux.HandleFunc("/dockerfiles", requireAuth(dockerfilesHandler))
 	mux.HandleFunc("/dockerfiles/add", requireAuth(addDockerfileHandler))
 	mux.HandleFunc("/dockerfiles/delete", requireAuth(deleteDockerfileHandler))
@@ -395,6 +397,26 @@ func runComposeUp(ctx context.Context, path string, service string) (string, err
 	return string(out), err
 }
 
+func runComposeRebuild(ctx context.Context, path string, service string) (string, error) {
+	if collectorClient != nil {
+		out, err := collectorClient.ComposeRebuild(ctx, path, service)
+		if err == nil {
+			return out, nil
+		}
+		log.Printf("collector ComposeRebuild failed: %v, using direct execution", err)
+	}
+	timeout := 5 * time.Minute
+	if t := os.Getenv("EXEC_TIMEOUT_SEC"); t != "" {
+		if v, err := strconv.Atoi(t); err == nil {
+			timeout = time.Duration(v) * time.Second
+		}
+	}
+	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	out, err := exec.CommandContext(cmdCtx, "docker", "compose", "-f", path, "up", "-d", "--build", service).CombinedOutput()
+	return string(out), err
+}
+
 func runAuthLog(ctx context.Context, lines int) ([]string, error) {
 	if collectorClient != nil {
 		entries, err := collectorClient.AuthLog(ctx, lines)
@@ -553,6 +575,102 @@ func stopContainerHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{"ok": true, "output": out})
+}
+
+func extractComposeInfoFromInspect(inspectJSON []byte) (string, string, error) {
+	var inspected []struct {
+		Config struct {
+			Labels map[string]string `json:"Labels"`
+		} `json:"Config"`
+	}
+	if err := json.Unmarshal(inspectJSON, &inspected); err != nil {
+		return "", "", fmt.Errorf("failed to parse docker inspect output: %w", err)
+	}
+	if len(inspected) == 0 {
+		return "", "", errors.New("container not found in inspect output")
+	}
+
+	labels := inspected[0].Config.Labels
+	configFiles := strings.TrimSpace(labels["com.docker.compose.project.config_files"])
+	service := strings.TrimSpace(labels["com.docker.compose.service"])
+	if configFiles == "" || service == "" {
+		return "", "", errors.New("container is not managed by docker compose (missing compose labels)")
+	}
+
+	composePath := ""
+	for _, part := range strings.Split(configFiles, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			composePath = trimmed
+			break
+		}
+	}
+	if composePath == "" {
+		return "", "", errors.New("container compose config file path is empty")
+	}
+	if !filepath.IsAbs(composePath) {
+		if workingDir := strings.TrimSpace(labels["com.docker.compose.project.working_dir"]); workingDir != "" {
+			composePath = filepath.Join(workingDir, composePath)
+		}
+	}
+	return composePath, service, nil
+}
+
+// rebuild a running compose-managed container by id
+func rebuildContainerHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	id := strings.TrimSpace(r.FormValue("id"))
+	if id == "" {
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.ID) == "" {
+			http.Error(w, "missing id", http.StatusBadRequest)
+			return
+		}
+		id = strings.TrimSpace(req.ID)
+	}
+	if err := collector.ValidateIdentifier(id); err != nil {
+		http.Error(w, "invalid container id: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	inspectOut, err := runDockerInspect(r.Context(), id)
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		http.Error(w, fmt.Sprintf("error inspecting container: %v\n%s", err, string(inspectOut)), http.StatusInternalServerError)
+		return
+	}
+
+	composePath, service, err := extractComposeInfoFromInspect(inspectOut)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := collector.ValidateComposePath(composePath); err != nil {
+		http.Error(w, "invalid compose path: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := collector.ValidateIdentifier(service); err != nil {
+		http.Error(w, "invalid compose service: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	out, err := runComposeRebuild(r.Context(), composePath, service)
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		http.Error(w, fmt.Sprintf("error rebuilding container: %v\n%s", err, out), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{
+		"ok":      true,
+		"output":  out,
+		"path":    composePath,
+		"service": service,
+	})
 }
 
 func usersHandler(w http.ResponseWriter, r *http.Request) {

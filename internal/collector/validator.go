@@ -89,7 +89,7 @@ func ValidateRequest(req *Request) error {
 		}
 		return nil
 
-	case ActionComposeUp:
+	case ActionComposeUp, ActionComposeRebuild:
 		if err := ValidateComposePath(req.Path); err != nil {
 			return fmt.Errorf("invalid compose path: %w", err)
 		}

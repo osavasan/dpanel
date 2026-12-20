@@ -11,6 +11,7 @@ const (
 	ActionComposeServices = "compose_services"
 	ActionComposePS       = "compose_ps"
 	ActionComposeUp       = "compose_up"
+	ActionComposeRebuild  = "compose_rebuild"
 	ActionAuthLog         = "auth_log"
 )
 

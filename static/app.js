@@ -26,6 +26,31 @@ $(document).ready(function () {
                 alert('Failed to stop container: ' + err.message);
             });
         });
+
+        // rebuild container handler
+        $(document).on('click', '.btn-rebuild', function (e) {
+            e.preventDefault();
+            var btn = $(this);
+            var id = btn.data('id');
+            var name = btn.data('name') || id;
+            if (!id) return;
+            if (!confirm('Rebuild container ' + name + '?')) return;
+
+            btn.prop('disabled', true).text('Rebuilding...');
+            fetch('/docker/rebuild', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: id })
+            }).then(function (res) {
+                if (!res.ok) return res.text().then(function (t) { throw new Error(t || 'rebuild failed'); });
+                return res.json();
+            }).then(function (data) {
+                location.reload();
+            }).catch(function (err) {
+                btn.prop('disabled', false).text('Rebuild');
+                alert('Failed to rebuild container: ' + err.message);
+            });
+        });
     }
 
     // Dockerfiles editor handlers

@@ -118,3 +118,35 @@ func TestValidateRequest(t *testing.T) {
 		t.Errorf("expected error for unknown action")
 	}
 }
+
+func TestValidateRequest_ComposeRebuild(t *testing.T) {
+	tmpDir := t.TempDir()
+	composeFile := filepath.Join(tmpDir, "compose.yaml")
+	if err := os.WriteFile(composeFile, []byte("services:\n  web:\n    image: nginx\n"), 0644); err != nil {
+		t.Fatalf("failed to write compose file: %v", err)
+	}
+
+	if err := ValidateRequest(&Request{
+		Action:  ActionComposeRebuild,
+		Path:    composeFile,
+		Service: "polisapp.adamshealthcare",
+	}); err != nil {
+		t.Errorf("expected valid compose_rebuild request, got: %v", err)
+	}
+
+	if err := ValidateRequest(&Request{
+		Action:  ActionComposeRebuild,
+		Path:    "relative/compose.yaml",
+		Service: "web",
+	}); err == nil {
+		t.Errorf("expected error for relative compose path")
+	}
+
+	if err := ValidateRequest(&Request{
+		Action:  ActionComposeRebuild,
+		Path:    composeFile,
+		Service: "-badservice",
+	}); err == nil {
+		t.Errorf("expected error for invalid service name")
+	}
+}

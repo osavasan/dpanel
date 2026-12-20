@@ -25,6 +25,7 @@ type ServerConfig struct {
 	AllowedUIDs      []uint32
 	ExpectedPID      int32
 	DefaultTimeout   time.Duration
+	RebuildTimeout   time.Duration
 	MaxResponseBytes int64
 	Logger           *log.Logger
 }
@@ -42,6 +43,13 @@ type Server struct {
 func NewServer(cfg ServerConfig) *Server {
 	if cfg.DefaultTimeout <= 0 {
 		cfg.DefaultTimeout = 30 * time.Second
+	}
+	if cfg.RebuildTimeout <= 0 {
+		if cfg.DefaultTimeout >= 30*time.Second {
+			cfg.RebuildTimeout = 5 * time.Minute
+		} else {
+			cfg.RebuildTimeout = cfg.DefaultTimeout
+		}
 	}
 	if cfg.MaxResponseBytes <= 0 {
 		cfg.MaxResponseBytes = 2 * 1024 * 1024 // 2MB default
@@ -200,6 +208,9 @@ func (s *Server) handleConnection(conn net.Conn) {
 	}
 
 	// 7. Execute Request with timeout and limits
+	if req.Action == ActionComposeRebuild && s.config.RebuildTimeout > s.config.DefaultTimeout {
+		_ = conn.SetDeadline(time.Now().Add(s.config.RebuildTimeout + 5*time.Second))
+	}
 	start := time.Now()
 	resp := s.executeAction(req)
 	duration := time.Since(start)
@@ -254,6 +265,12 @@ func (s *Server) executeAction(req Request) Response {
 
 	case ActionComposeUp:
 		out, exitCode, err := s.runCmd(ctx, "docker", "compose", "-f", req.Path, "up", "-d", req.Service)
+		return buildResponse(out, exitCode, err)
+
+	case ActionComposeRebuild:
+		rebuildCtx, rebuildCancel := context.WithTimeout(context.Background(), s.config.RebuildTimeout)
+		defer rebuildCancel()
+		out, exitCode, err := s.runCmd(rebuildCtx, "docker", "compose", "-f", req.Path, "up", "-d", "--build", req.Service)
 		return buildResponse(out, exitCode, err)
 
 	case ActionAuthLog:

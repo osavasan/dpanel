@@ -35,7 +35,11 @@ func (c *Client) Exec(ctx context.Context, req Request) (*Response, error) {
 	// Inject token
 	req.Token = c.token
 
-	deadline := time.Now().Add(c.timeout)
+	timeout := c.timeout
+	if req.Action == ActionComposeRebuild && timeout == 30*time.Second {
+		timeout = 5 * time.Minute
+	}
+	deadline := time.Now().Add(timeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
@@ -162,6 +166,18 @@ func (c *Client) ComposePS(ctx context.Context, path string) (string, error) {
 // ComposeUp executes docker compose -f <path> up -d <service> via the collector.
 func (c *Client) ComposeUp(ctx context.Context, path string, service string) (string, error) {
 	resp, err := c.Exec(ctx, Request{Action: ActionComposeUp, Path: path, Service: service})
+	if err != nil {
+		return "", err
+	}
+	if !resp.Success {
+		return resp.Output, errors.New(resp.Error)
+	}
+	return resp.Output, nil
+}
+
+// ComposeRebuild executes docker compose -f <path> up -d --build <service> via the collector.
+func (c *Client) ComposeRebuild(ctx context.Context, path string, service string) (string, error) {
+	resp, err := c.Exec(ctx, Request{Action: ActionComposeRebuild, Path: path, Service: service})
 	if err != nil {
 		return "", err
 	}

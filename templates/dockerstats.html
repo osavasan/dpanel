@@ -33,7 +33,9 @@
                             <td class="text-center">
                                 <a href="/containerlogs?id={{.Container}}" class="btn btn-sm btn-primary">View Log</a>
                             </td>
-                            <td class="text-center">
+                            <td class="text-center text-nowrap">
+                                <button type="button" class="btn btn-sm btn-warning btn-rebuild me-1"
+                                    data-id="{{.Container}}" data-name="{{.Name}}">Rebuild</button>
                                 <button type="button" class="btn btn-sm btn-danger btn-stop"
                                     data-id="{{.Container}}">Stop</button>
                             </td>
